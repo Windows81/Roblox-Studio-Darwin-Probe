@@ -65,6 +65,21 @@ def on_hit(frame, breakpoint_location, internal_dict):
         values.append("%s=%s" % (child.GetName(), child.GetValue()))
     print("PROBE HIT %s tid=%s %s" %
           (name, thread.GetThreadID(), " ".join(values)))
+    if name == "bitset_load":
+        error = lldb.SBError()
+        control = int.from_bytes(
+            bytes(process.ReadMemory(
+                int(frame.FindRegister("x0").GetValue(), 16), 8, error)),
+            "little")
+        table = int.from_bytes(
+            bytes(process.ReadMemory(control + 8, 8, error)), "little")
+        words = []
+        for index in range(8):
+            raw = bytes(process.ReadMemory(
+                table + index * 8, 8, error))
+            words.append(hex(int.from_bytes(raw, "little")))
+        print("PROBE TABLE control=%#x table=%#x words=%s" %
+              (control, table, " ".join(words)))
     return False
 
 

@@ -1,0 +1,148 @@
+name: Darwin probe
+
+# Downloads one pinned Studio build, re-signs it inside the workspace, and
+# records what its static-initialisation path asks the memory allocator for.
+#
+# The two jobs answer different halves of the same question:
+#   probe      what arguments and results the mmap/mprotect/sysconf calls have
+#   registers  what the registers hold at the two call sites, read by lldb
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  STUDIO_URL: http://setup.rbxcdn.com/mac/arm64/version-c5c97d45b6614310-RobloxStudioApp.zip
+
+jobs:
+  probe:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner facts
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.pagesize
+          launchctl print gui/$(id -u) >/dev/null 2>&1 && echo "GUI session: yes" || echo "GUI session: no"
+
+      - name: Download Studio
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
+          ls -l studio.zip
+          unzip -q studio.zip -d studio
+          find studio -maxdepth 2 -name '*.app' -type d
+
+      - name: Build probe
+        run: |
+          clang -dynamiclib -O2 -Wall -o probe.dylib probe/interpose.c
+          file probe.dylib
+
+      - name: Re-sign Studio inside the workspace
+        run: |
+          set -uo pipefail
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP" \
+            && echo "re-signed" || echo "codesign failed, continuing"
+          codesign -dv --verbose=2 "$APP" 2>&1 | head -12 || true
+
+      - name: Run Studio with the probe
+        run: |
+          set -uo pipefail
+          BIN="$APP/Contents/MacOS/RobloxStudio"
+          rm -f /tmp/studio-darwin-probe.log
+          DYLD_INSERT_LIBRARIES="$PWD/probe.dylib" "$BIN" \
+            > /tmp/studio-stdout.log 2>&1 &
+          APP_PID=$!
+          echo "pid=$APP_PID"
+          sleep 90
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "still running after 90 s"
+            sample "$APP_PID" 3 -file /tmp/studio-sample.txt 2>/dev/null || true
+            kill -TERM "$APP_PID" 2>/dev/null || true
+            sleep 3
+            kill -KILL "$APP_PID" 2>/dev/null || true
+          else
+            wait "$APP_PID"
+            echo "exited early with code $?"
+          fi
+          echo "--- probe log ---"
+          head -300 /tmp/studio-darwin-probe.log 2>/dev/null || echo "no probe log"
+          echo "--- application output ---"
+          head -80 /tmp/studio-stdout.log 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-probe-logs
+          path: |
+            /tmp/studio-darwin-probe.log
+            /tmp/studio-stdout.log
+            /tmp/studio-sample.txt
+          if-no-files-found: warn
+
+  registers:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Studio
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
+          unzip -q studio.zip -d studio
+          find studio -maxdepth 2 -name '*.app' -type d
+
+      - name: Re-sign Studio inside the workspace
+        run: |
+          set -uo pipefail
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP" \
+            && echo "re-signed" || echo "codesign failed, continuing"
+
+      - name: Read the call-site registers
+        run: |
+          set -uo pipefail
+          BIN="$APP/Contents/MacOS/RobloxStudio"
+          cat > probe.lldb <<'EOF'
+          settings set target.process.stop-on-sharedlibrary-events false
+          breakpoint set -f RobloxStudio -a 0x102702750
+          breakpoint set -f RobloxStudio -a 0x102702780
+          run
+          echo --- at sysconf call site ---
+          register read x0
+          thread step-out
+          echo --- sysconf returned ---
+          register read x0
+          continue
+          echo --- at mmap call site ---
+          register read x0 x1 x2 x3 x4 x5
+          thread step-out
+          echo --- mmap returned ---
+          register read x0
+          continue
+          echo --- stopped again ---
+          bt 8
+          EOF
+          lldb -b -s probe.lldb "$BIN" 2>&1 | tee /tmp/lldb-registers.log | head -120
+
+      - name: Upload lldb log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-lldb-log
+          path: /tmp/lldb-registers.log
+          if-no-files-found: warn

@@ -33,7 +33,7 @@ jobs:
           BIN="$APP/Contents/MacOS/RobloxStudio"
           lldb -b \
             -o "command script import probe/lldb_probe.py" \
-            -o "probe_start()" "$BIN" > /tmp/lldb-trace.log 2>&1 &
+            -o "probe_start" "$BIN" > /tmp/lldb-trace.log 2>&1 &
           LLDB_PID=$!
           sleep 70
           if kill -0 "$LLDB_PID" 2>/dev/null; then

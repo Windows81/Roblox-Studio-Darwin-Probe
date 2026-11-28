@@ -1,0 +1,56 @@
+name: Injection check
+
+# Is the probe library loadable at all?  This isolates dyld interposition from
+# Studio and finishes in under a minute.
+
+on:
+  workflow_dispatch:
+
+env:
+  STUDIO_URL: http://setup.rbxcdn.com/mac/arm64/version-c5c97d45b6614310-RobloxStudioApp.zip
+
+jobs:
+  inject:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the probe
+        run: |
+          set -euo pipefail
+          clang -dynamiclib -O2 -Wall -o probe.dylib probe/interpose.c
+          codesign -dv --verbose=2 probe.dylib 2>&1 | head -8
+          otool -L probe.dylib
+
+      - name: Inject into a trivial process
+        run: |
+          set +e
+          echo "--- without ---"
+          /bin/echo hello
+          echo "--- with ---"
+          DYLD_PRINT_LIBRARIES=1 DYLD_INSERT_LIBRARIES="$PWD/probe.dylib" \
+            /bin/echo hello 2>&1 | grep -iE 'probe|hello|not loaded|error' | head -20
+          echo "--- probe log ---"
+          cat /tmp/studio-darwin-probe.log 2>/dev/null || echo "(no calls logged)"
+
+      - name: Inject into Studio for ten seconds
+        run: |
+          set +e
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' \
+            -o studio.zip "$STUDIO_URL"
+          unzip -q studio.zip -d studio
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP"
+          echo "--- dyld and Studio, 10 s ---"
+          DYLD_PRINT_LIBRARIES=1 \
+          DYLD_INSERT_LIBRARIES="$PWD/probe.dylib" \
+            "$APP/Contents/MacOS/RobloxStudio" > /tmp/injected.log 2>&1 &
+          PID=$!
+          sleep 10
+          kill -0 "$PID" 2>/dev/null && echo "alive" || echo "dead"
+          grep -iE 'probe.dylib|not loaded|error|invalid' /tmp/injected.log | head -20
+          echo "--- probe log ---"
+          head -40 /tmp/studio-darwin-probe.log 2>/dev/null || echo "(no calls logged)"
+          kill "$PID" 2>/dev/null

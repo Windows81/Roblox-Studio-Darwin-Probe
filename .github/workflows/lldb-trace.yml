@@ -31,10 +31,21 @@ jobs:
         run: |
           set +e
           BIN="$APP/Contents/MacOS/RobloxStudio"
-          timeout 70 lldb -b \
+          lldb -b \
             -o "command script import probe/lldb_probe.py" \
-            -o "probe_start()" "$BIN" > /tmp/lldb-trace.log 2>&1
-          echo "lldb status $?"
+            -o "probe_start()" "$BIN" > /tmp/lldb-trace.log 2>&1 &
+          LLDB_PID=$!
+          sleep 70
+          if kill -0 "$LLDB_PID" 2>/dev/null; then
+            echo "lldb still running after 70 s; stopping it"
+            kill -TERM "$LLDB_PID" 2>/dev/null
+            sleep 3
+            kill -KILL "$LLDB_PID" 2>/dev/null
+          else
+            echo "lldb finished early"
+          fi
+          pkill -f 'RobloxStudio.app/Contents/MacOS/RobloxStudio' 2>/dev/null
+          echo "trace complete"
           echo "--- sites ---"
           grep 'PROBE site\|PROBE slide\|PROBE launch' /tmp/lldb-trace.log | head -12
           echo "--- hits ---"

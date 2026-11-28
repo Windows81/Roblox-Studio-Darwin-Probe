@@ -14,13 +14,13 @@ import lldb
 
 TEXT_VMADDR = 0x100000000
 SLIDE = 0
-LABELS = {address: label for address, label in SITES}
 SITES = [
     (0x102702754, "sysconf_call"),
     (0x102702780, "mmap_call"),
     (0x10000d478, "bitset_walk"),
     (0x10000d4d8, "bitset_load"),
 ]
+LABELS = {address: label for address, label in SITES}
 
 
 def probe_start(debugger, command, result, internal_dict):

@@ -3,9 +3,8 @@ name: Darwin probe
 # Downloads one pinned Studio build, re-signs it inside the workspace, and
 # records what its static-initialisation path asks the memory allocator for.
 #
-# The two jobs answer different halves of the same question:
-#   probe      what arguments and results the mmap/mprotect/sysconf calls have
-#   registers  what the registers hold at the two call sites, read by lldb
+# The steps run with bash -e by default; every diagnostic block turns that
+# off, because a crashing child is a result, not a reason to stop.
 
 on:
   workflow_dispatch:
@@ -21,16 +20,19 @@ env:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Runner facts
         run: |
+          set +e
           sw_vers
           uname -m
-          sysctl -n hw.pagesize
+          echo "pagesize $(sysctl -n hw.pagesize)"
+          id -u
           launchctl print gui/$(id -u) >/dev/null 2>&1 && echo "GUI session: yes" || echo "GUI session: no"
+          echo "display: ${DISPLAY:-unset}"
 
       - name: Download Studio
         run: |
@@ -42,43 +44,75 @@ jobs:
 
       - name: Build probe
         run: |
+          set -euo pipefail
           clang -dynamiclib -O2 -Wall -o probe.dylib probe/interpose.c
           file probe.dylib
 
       - name: Re-sign Studio inside the workspace
         run: |
-          set -uo pipefail
+          set +e
           APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
           echo "APP=$APP" >> "$GITHUB_ENV"
           codesign --force --deep --sign - \
             --entitlements probe/probe.entitlements "$APP" \
             && echo "re-signed" || echo "codesign failed, continuing"
-          codesign -dv --verbose=2 "$APP" 2>&1 | head -12 || true
+          codesign -dv --verbose=2 "$APP" 2>&1 | head -12
+          file "$APP/Contents/MacOS/RobloxStudio"
+
+      - name: Run Studio without the probe
+        run: |
+          set +e
+          BIN="$APP/Contents/MacOS/RobloxStudio"
+          "$BIN" > /tmp/studio-plain.log 2>&1 &
+          PLAIN_PID=$!
+          echo "plain pid $PLAIN_PID"
+          sleep 25
+          if kill -0 "$PLAIN_PID" 2>/dev/null; then
+            echo "plain: still running after 25 s"
+            kill -TERM "$PLAIN_PID" 2>/dev/null
+            sleep 3
+            kill -KILL "$PLAIN_PID" 2>/dev/null
+          else
+            wait "$PLAIN_PID"
+            echo "plain: exited with status $?"
+          fi
+          echo "--- plain output ---"
+          head -40 /tmp/studio-plain.log
 
       - name: Run Studio with the probe
         run: |
-          set -uo pipefail
+          set +e
           BIN="$APP/Contents/MacOS/RobloxStudio"
           rm -f /tmp/studio-darwin-probe.log
           DYLD_INSERT_LIBRARIES="$PWD/probe.dylib" "$BIN" \
             > /tmp/studio-stdout.log 2>&1 &
           APP_PID=$!
-          echo "pid=$APP_PID"
-          sleep 90
+          echo "probe pid $APP_PID"
+          sleep 60
           if kill -0 "$APP_PID" 2>/dev/null; then
-            echo "still running after 90 s"
-            sample "$APP_PID" 3 -file /tmp/studio-sample.txt 2>/dev/null || true
-            kill -TERM "$APP_PID" 2>/dev/null || true
+            echo "probe: still running after 60 s"
+            sample "$APP_PID" 3 -file /tmp/studio-sample.txt 2>/dev/null
+            kill -TERM "$APP_PID" 2>/dev/null
             sleep 3
-            kill -KILL "$APP_PID" 2>/dev/null || true
+            kill -KILL "$APP_PID" 2>/dev/null
           else
             wait "$APP_PID"
-            echo "exited early with code $?"
+            echo "probe: exited with status $?"
           fi
           echo "--- probe log ---"
           head -300 /tmp/studio-darwin-probe.log 2>/dev/null || echo "no probe log"
           echo "--- application output ---"
-          head -80 /tmp/studio-stdout.log 2>/dev/null || true
+          head -60 /tmp/studio-stdout.log
+          echo "--- crash reports ---"
+          ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -5
+          REPORT=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)
+          if [ -n "$REPORT" ]; then
+            echo "report: $REPORT"
+            head -80 "$REPORT"
+          fi
+          echo "--- unified log for RobloxStudio ---"
+          log show --last 3m --style compact \
+            --predicate 'process == "RobloxStudio"' 2>/dev/null | tail -40
 
       - name: Upload logs
         if: always()
@@ -88,6 +122,7 @@ jobs:
           path: |
             /tmp/studio-darwin-probe.log
             /tmp/studio-stdout.log
+            /tmp/studio-plain.log
             /tmp/studio-sample.txt
           if-no-files-found: warn
 
@@ -102,11 +137,10 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
           unzip -q studio.zip -d studio
-          find studio -maxdepth 2 -name '*.app' -type d
 
       - name: Re-sign Studio inside the workspace
         run: |
-          set -uo pipefail
+          set +e
           APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
           echo "APP=$APP" >> "$GITHUB_ENV"
           codesign --force --deep --sign - \
@@ -115,7 +149,7 @@ jobs:
 
       - name: Read the call-site registers
         run: |
-          set -uo pipefail
+          set +e
           BIN="$APP/Contents/MacOS/RobloxStudio"
           cat > probe.lldb <<'EOF'
           settings set target.process.stop-on-sharedlibrary-events false
@@ -136,6 +170,7 @@ jobs:
           continue
           echo --- stopped again ---
           bt 8
+          quit
           EOF
           lldb -b -s probe.lldb "$BIN" 2>&1 | tee /tmp/lldb-registers.log | head -120
 

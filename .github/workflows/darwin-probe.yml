@@ -119,8 +119,8 @@ jobs:
           BIN="$APP/Contents/MacOS/RobloxStudio"
           cat > probe.lldb <<'EOF'
           settings set target.process.stop-on-sharedlibrary-events false
-          breakpoint set -f RobloxStudio -a 0x102702750
-          breakpoint set -f RobloxStudio -a 0x102702780
+          breakpoint set -a 0x102702750
+          breakpoint set -a 0x102702780
           run
           echo --- at sysconf call site ---
           register read x0

@@ -20,7 +20,7 @@ env:
 
 jobs:
   probe:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   registers:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

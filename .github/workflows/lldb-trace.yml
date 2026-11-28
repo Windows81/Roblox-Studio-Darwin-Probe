@@ -1,0 +1,51 @@
+name: lldb trace
+
+# Compare the register state at four addresses in Studio's own image with the
+# Android port.  The breakpoints continue automatically, so Studio is free to
+# run while each hit is printed.
+
+on:
+  workflow_dispatch:
+
+env:
+  STUDIO_URL: http://setup.rbxcdn.com/mac/arm64/version-c5c97d45b6614310-RobloxStudioApp.zip
+
+jobs:
+  trace:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and re-sign Studio
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
+          unzip -q studio.zip -d studio
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP"
+
+      - name: Trace the four sites
+        run: |
+          set +e
+          BIN="$APP/Contents/MacOS/RobloxStudio"
+          timeout 70 lldb -b \
+            -o "command script import probe/lldb_probe.py" \
+            -o "probe_start()" "$BIN" > /tmp/lldb-trace.log 2>&1
+          echo "lldb status $?"
+          echo "--- sites ---"
+          grep 'PROBE site\|PROBE slide\|PROBE launch' /tmp/lldb-trace.log | head -12
+          echo "--- hits ---"
+          grep 'PROBE HIT' /tmp/lldb-trace.log | head -40
+          echo "--- tail ---"
+          tail -20 /tmp/lldb-trace.log
+
+      - name: Upload the trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-lldb-trace
+          path: /tmp/lldb-trace.log
+          if-no-files-found: warn

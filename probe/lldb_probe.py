@@ -80,6 +80,12 @@ def on_hit(frame, breakpoint_location, internal_dict):
             words.append(hex(int.from_bytes(raw, "little")))
         print("PROBE TABLE control=%#x table=%#x words=%s" %
               (control, table, " ".join(words)))
+        bucket = []
+        for index in range(16, 24):
+            raw = bytes(process.ReadMemory(
+                table + index * 8, 8, error))
+            bucket.append(hex(int.from_bytes(raw, "little")))
+        print("PROBE BUCKET table+0x80 words=%s" % " ".join(bucket))
     return False
 
 

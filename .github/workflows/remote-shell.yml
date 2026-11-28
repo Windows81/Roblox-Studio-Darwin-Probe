@@ -1,0 +1,50 @@
+name: Remote shell
+
+# An interactive macOS arm64 session driven through an issue: a comment that
+# starts with "##CMD" is executed, and its output is posted back as a comment
+# that starts with "##OUT for <comment id>".  This gives the agent a shell on
+# the runner without inbound connectivity to the phone.
+#
+# End the session by commenting "##CMD" followed by a line "##EXIT".
+
+on:
+  workflow_dispatch:
+
+env:
+  STUDIO_URL: http://setup.rbxcdn.com/mac/arm64/version-c5c97d45b6614310-RobloxStudioApp.zip
+  REMOTE_SHELL_ISSUE: '1'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  shell:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Studio
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
+          unzip -q studio.zip -d studio
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP"
+          echo "studio ready at $APP"
+
+      - name: Announce readiness
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$REMOTE_SHELL_ISSUE/comments" \
+            -f body="##READY $(date -u +%H:%M:%SZ) on $(uname -m) $(sw_vers -productVersion)" \
+            >/dev/null
+
+      - name: Serve commands
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/remote-shell.sh

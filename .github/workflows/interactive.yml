@@ -1,0 +1,63 @@
+name: Interactive runner
+
+# Gives the agent an interactive shell on a macOS arm64 runner instead of
+# waiting a full workflow round trip for every small change.  The tmate
+# connection details are uploaded as an artifact while the job is still
+# running.  Create a file named `continue` in the workspace to end the job.
+
+on:
+  workflow_dispatch:
+
+env:
+  STUDIO_URL: http://setup.rbxcdn.com/mac/arm64/version-c5c97d45b6614310-RobloxStudioApp.zip
+
+jobs:
+  shell:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Studio
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -A 'Mozilla/5.0' -o studio.zip "$STUDIO_URL"
+          unzip -q studio.zip -d studio
+          APP="$(find studio -maxdepth 2 -name '*.app' -type d | head -1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - \
+            --entitlements probe/probe.entitlements "$APP"
+          echo "studio ready at $APP"
+
+      - name: Start tmate
+        id: tmate
+        uses: mxschmitt/action-tmate@v3
+        with:
+          detached: true
+          limit-access-to-actor: false
+
+      - name: Save the connection details
+        run: |
+          echo '${{ steps.tmate.outputs.ssh-command }}' > /tmp/tmate-ssh.txt
+          echo '${{ steps.tmate.outputs.ssh-address }}' > /tmp/tmate-address.txt
+          cat /tmp/tmate-ssh.txt
+
+      - name: Publish the connection details
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmate-ssh
+          path: |
+            /tmp/tmate-ssh.txt
+            /tmp/tmate-address.txt
+          if-no-files-found: error
+
+      - name: Stay available
+        run: |
+          set +e
+          for minute in $(seq 1 85); do
+            if [ -f continue ]; then
+              echo "continue file found; ending the session"
+              break
+            fi
+            sleep 60
+          done

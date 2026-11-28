@@ -13,6 +13,8 @@ Usage in the workflow:
 import lldb
 
 TEXT_VMADDR = 0x100000000
+SLIDE = 0
+LABELS = {address: label for address, label in SITES}
 SITES = [
     (0x102702754, "sysconf_call"),
     (0x102702780, "mmap_call"),
@@ -36,19 +38,23 @@ def probe_start(debugger, command, result, internal_dict):
         return
     header = module.GetObjectFileHeaderAddress().GetLoadAddress(target)
     slide = header - TEXT_VMADDR
+    global SLIDE
+    SLIDE = slide
     print("PROBE slide=0x%x header=0x%x" % (slide, header))
     for address, label in SITES:
         breakpoint = target.BreakpointCreateByAddress(address + slide)
-        breakpoint.SetName(label)
         breakpoint.SetScriptCallbackFunction("lldb_probe.on_hit")
-        breakpoint.SetAutoContinue(True)
+        if hasattr(breakpoint, "SetAutoContinue"):
+            breakpoint.SetAutoContinue(True)
         print("PROBE site %s at 0x%x -> valid=%s" %
               (label, address + slide, breakpoint.IsValid()))
     process.Continue()
 
 
 def on_hit(frame, breakpoint_location, internal_dict):
-    name = breakpoint_location.GetBreakpoint().GetName()
+    address = breakpoint_location.GetAddress().GetLoadAddress(
+        process.GetTarget()) - SLIDE
+    name = LABELS.get(address, hex(address))
     process = frame.GetThread().GetProcess()
     thread = frame.GetThread()
     registers = frame.GetRegisters().GetFirstValue()

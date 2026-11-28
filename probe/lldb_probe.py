@@ -52,11 +52,11 @@ def probe_start(debugger, command, result, internal_dict):
 
 
 def on_hit(frame, breakpoint_location, internal_dict):
+    thread = frame.GetThread()
+    process = thread.GetProcess()
     address = breakpoint_location.GetAddress().GetLoadAddress(
         process.GetTarget()) - SLIDE
     name = LABELS.get(address, hex(address))
-    process = frame.GetThread().GetProcess()
-    thread = frame.GetThread()
     registers = frame.GetRegisters().GetFirstValue()
     values = []
     for index in range(min(registers.GetNumChildren(), 30)):

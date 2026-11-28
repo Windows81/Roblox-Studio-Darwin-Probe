@@ -57,7 +57,8 @@ def on_hit(frame, breakpoint_location, internal_dict):
     address = breakpoint_location.GetAddress().GetLoadAddress(
         process.GetTarget()) - SLIDE
     name = LABELS.get(address, hex(address))
-    registers = frame.GetRegisters().GetFirstValue()
+    groups = frame.GetRegisters()
+    registers = groups.GetValueAtIndex(0)
     values = []
     for index in range(min(registers.GetNumChildren(), 30)):
         child = registers.GetChildAtIndex(index)
